@@ -1,0 +1,17 @@
+# Credentials - never commit real values
+**/src/main/resources/application.yaml
+**/*.jks
+
+# Mule / Maven build artifacts
+**/target/
+**/.mule/
+*.class
+
+# Anypoint Studio project files
+**/.settings/
+**/.project
+**/.classpath
+**/.DS_Store
+
+# Logs
+*.log

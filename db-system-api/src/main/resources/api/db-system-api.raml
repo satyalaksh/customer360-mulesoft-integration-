@@ -1,0 +1,141 @@
+#%RAML 1.0
+title: Database System API
+version: v1
+baseUri: http://localhost:8082/api/v1
+
+types:
+  Customer:
+    type: object
+    properties:
+      sf_account_id?: string
+      name: string
+      email?: string
+      phone?: string
+      industry?: string
+      annual_revenue?: number
+      billing_city?: string
+      billing_country?: string
+      sync_status?: string
+
+  CustomerResponse:
+    type: object
+    properties:
+      id: integer
+      sf_account_id: string
+      name: string
+      email?: string
+      phone?: string
+      industry?: string
+      annual_revenue?: number
+      billing_city?: string
+      billing_country?: string
+      sync_status: string
+      last_synced_at?: string
+      created_at: string
+      updated_at: string
+
+  ErrorResponse:
+    type: object
+    properties:
+      code: string
+      message: string
+      timestamp: string
+
+/customers:
+  get:
+    description: Get all customers from database
+    queryParameters:
+      sync_status:
+        type: string
+        required: false
+      limit:
+        type: integer
+        required: false
+        default: 50
+    responses:
+      200:
+        body:
+          application/json:
+            type: CustomerResponse[]
+      500:
+        body:
+          application/json:
+            type: ErrorResponse
+
+  post:
+    description: Create a new customer in database
+    body:
+      application/json:
+        type: Customer
+    responses:
+      201:
+        body:
+          application/json:
+            type: object
+            properties:
+              id: integer
+              success: boolean
+      400:
+        body:
+          application/json:
+            type: ErrorResponse
+
+  /{id}:
+    get:
+      description: Get customer by ID
+      responses:
+        200:
+          body:
+            application/json:
+              type: CustomerResponse
+        404:
+          body:
+            application/json:
+              type: ErrorResponse
+
+    put:
+      description: Update customer in database
+      body:
+        application/json:
+          type: Customer
+      responses:
+        200:
+          body:
+            application/json:
+              type: object
+              properties:
+                success: boolean
+        404:
+          body:
+            application/json:
+              type: ErrorResponse
+
+    delete:
+      description: Delete customer from database
+      responses:
+        200:
+          body:
+            application/json:
+              type: object
+              properties:
+                success: boolean
+        404:
+          body:
+            application/json:
+              type: ErrorResponse
+
+  /sync/{sf_account_id}:
+    put:
+      description: Update sync status by Salesforce Account ID
+      body:
+        application/json:
+          type: object
+          properties:
+            sync_status: string
+      responses:
+        200:
+          body:
+            application/json:
+              type: object
+              properties:
+                success: boolean

@@ -1,0 +1,396 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core" xsi:schemaLocation="
+http://www.mulesoft.org/schema/mule/mule-apikit http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd 
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd 
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd 
+        http://www.mulesoft.org/schema/mule/core
+        http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http
+        http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/mule-apikit
+        http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd
+        http://www.mulesoft.org/schema/mule/ee/core
+        http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- ==================== GLOBAL CONFIGS ==================== -->
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <http:request-config name="SF_System_API_config" doc:name="HTTP Request SF">
+        <http:request-connection host="${sf.system.api.host}" port="${sf.system.api.port}" protocol="HTTPS"/>
+    </http:request-config>
+
+    <http:request-config name="DB_System_API_config" doc:name="HTTP Request DB">
+        <http:request-connection host="${db.system.api.host}" port="${db.system.api.port}" protocol="HTTPS"/>
+    </http:request-config>
+
+    <http:request-config name="Sync_Process_API_config" doc:name="HTTP Request Sync" responseTimeout="120000">
+        <http:request-connection host="${sync.process.api.host}" port="${sync.process.api.port}" protocol="HTTPS"/>
+    </http:request-config>
+
+    <apikit:config
+        name="exp-api-config"
+        api="api/customer360-experience-api.raml"
+        outboundHeadersMapName="outboundHeaders"
+        httpStatusVarName="httpStatus"/>
+
+    <!-- ==================== MAIN ROUTER ==================== -->
+
+    <configuration-properties doc:name="Configuration properties" doc:id="817f9344-9cf3-4ecd-b0e1-a94c405e7058" file="application.yaml" />
+	<flow name="customer360-experience-api-main">
+        <http:listener
+            config-ref="HTTP_Listener_config"
+            path="/api/v1/*"
+            doc:name="HTTP Listener"/>
+        <apikit:router config-ref="exp-api-config" doc:name="APIkit Router"/>
+        <error-handler>
+            <on-error-propagate type="APIKIT:NOT_FOUND">
+                <ee:transform doc:name="404 Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    code: "404",
+    message: "Resource not found",
+    timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">404</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="ANY">
+                <ee:transform doc:name="500 Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    code: "500",
+    message: error.description,
+    timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">500</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+    <!-- ==================== GET ALL CUSTOMERS 360 ==================== -->
+
+    <flow name="get:\customers:exp-api-config">
+        <logger level="INFO" message="GET /customers - Customer 360 list" doc:name="Log Request"/>
+
+        <!-- Fetch from SF System API -->
+        <http:request
+            doc:name="GET SF Accounts"
+            config-ref="SF_System_API_config"
+            method="GET"
+            path="/api/v1/accounts"/>
+        <ee:transform doc:name="Store SF Data">
+            <ee:variables>
+                <ee:set-variable variableName="sfAccounts">payload</ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <!-- Fetch from DB System API -->
+        <http:request
+            doc:name="GET DB Customers"
+            config-ref="DB_System_API_config"
+            method="GET"
+            path="/api/v1/customers"/>
+        <ee:transform doc:name="Store DB Data">
+            <ee:variables>
+                <ee:set-variable variableName="dbCustomers">payload</ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <!-- Merge both data sources -->
+        <ee:transform doc:name="Build Customer 360 View">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var sfAccounts = vars.sfAccounts
+var dbCustomers = vars.dbCustomers
+---
+sfAccounts map (sfAcc) -> do {
+    var matchedDb = (dbCustomers filter (db) ->
+        db.sf_account_id == sfAcc.sf_account_id)[0]
+    ---
+    {
+        sf_account_id:  sfAcc.sf_account_id,
+        name:           sfAcc.name,
+        email:          matchedDb.email default "",
+        phone:          sfAcc.phone default "",
+        industry:       sfAcc.industry default "",
+        annual_revenue: sfAcc.annualRevenue default 0,
+        billing_city:   sfAcc.billingCity default "",
+        billing_country: sfAcc.billingCountry default "",
+        sync_status:    matchedDb.sync_status default "NOT_SYNCED",
+        last_synced_at: matchedDb.last_synced_at default "",
+        sf_data: {
+            name:          sfAcc.name,
+            phone:         sfAcc.phone default "",
+            industry:      sfAcc.industry default "",
+            annualRevenue: sfAcc.annualRevenue default 0,
+            billingCity:   sfAcc.billingCity default "",
+            billingCountry: sfAcc.billingCountry default ""
+        },
+        db_data: if(matchedDb != null) {
+            id:          matchedDb.id,
+            name:        matchedDb.name,
+            email:       matchedDb.email default "",
+            sync_status: matchedDb.sync_status,
+            created_at:  matchedDb.created_at default "",
+            updated_at:  matchedDb.updated_at default ""
+        } else {
+            id:          0,
+            name:        sfAcc.name,
+            email:       "",
+            sync_status: "NOT_SYNCED",
+            created_at:  "",
+            updated_at:  ""
+        }
+    }
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="Customer 360 list returned" doc:name="Log Response"/>
+    </flow>
+
+    <!-- ==================== GET SINGLE CUSTOMER 360 ==================== -->
+
+    <flow name="get:\customers\(sf_account_id):exp-api-config">
+        <logger level="INFO" message="#['GET /customers/' ++ attributes.uriParams.sf_account_id]" doc:name="Log Request"/>
+
+        <!-- Fetch from SF -->
+        <http:request
+            doc:name="GET Single SF Account"
+            config-ref="SF_System_API_config"
+            method="GET"
+            path="#['/api/v1/accounts/' ++ attributes.uriParams.sf_account_id]"/>
+        <ee:transform doc:name="Store SF Account">
+            <ee:variables>
+                <ee:set-variable variableName="sfAccount">payload</ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <!-- Fetch from DB -->
+        <http:request
+            doc:name="GET All DB Customers"
+            config-ref="DB_System_API_config"
+            method="GET"
+            path="/api/v1/customers"/>
+        <ee:transform doc:name="Find Matching DB Customer">
+            <ee:variables>
+                <ee:set-variable variableName="dbCustomer"><![CDATA[%dw 2.0
+output application/java
+var matched = payload filter (c) ->
+    c.sf_account_id == vars.sfAccount.sf_account_id
+---
+if(sizeOf(matched) > 0) matched[0] else null]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <!-- Build unified response -->
+        <ee:transform doc:name="Build Single Customer 360">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var sf  = vars.sfAccount
+var db  = vars.dbCustomer
+---
+{
+    sf_account_id:  sf.sf_account_id,
+    name:           sf.name,
+    email:          db.email default "",
+    phone:          sf.phone default "",
+    industry:       sf.industry default "",
+    annual_revenue: sf.annualRevenue default 0,
+    billing_city:   sf.billingCity default "",
+    billing_country: sf.billingCountry default "",
+    sync_status:    db.sync_status default "NOT_SYNCED",
+    last_synced_at: db.last_synced_at default "",
+    sf_data: {
+        name:           sf.name,
+        phone:          sf.phone default "",
+        industry:       sf.industry default "",
+        annualRevenue:  sf.annualRevenue default 0,
+        billingCity:    sf.billingCity default "",
+        billingCountry: sf.billingCountry default ""
+    },
+    db_data: if(db != null) {
+        id:          db.id,
+        name:        db.name,
+        email:       db.email default "",
+        sync_status: db.sync_status,
+        created_at:  db.created_at default "",
+        updated_at:  db.updated_at default ""
+    } else {
+        id:          0,
+        name:        sf.name,
+        email:       "",
+        sync_status: "NOT_SYNCED",
+        created_at:  "",
+        updated_at:  ""
+    }
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="Single Customer 360 returned" doc:name="Log Response"/>
+    </flow>
+
+    <!-- ==================== TRIGGER SYNC ==================== -->
+
+   <flow name="post:\sync:application\json:exp-api-config">
+    <logger level="INFO" message="POST /sync triggered from Experience API" doc:name="Log Request"/>
+    <http:request
+        doc:name="Trigger Sync Process API"
+        config-ref="Sync_Process_API_config"
+        method="POST"
+        path="/api/v1/sync"
+        responseTimeout="30000">
+        <http:body>#[output application/json --- {}]</http:body>
+    </http:request>
+    <ee:transform doc:name="Pass Through Accepted Response">
+        <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+payload]]></ee:set-payload>
+        </ee:message>
+        <ee:variables>
+            <ee:set-variable variableName="httpStatus">vars.httpStatus default 202</ee:set-variable>
+        </ee:variables>
+    </ee:transform>
+    <logger level="INFO" message="Sync trigger acknowledged" doc:name="Log Response"/>
+</flow>
+    <!-- ==================== HEALTH CHECK ==================== -->
+
+    <flow name="get:\health:exp-api-config">
+        <logger level="INFO" message="GET /health called" doc:name="Log Request"/>
+
+        <!-- Check SF System API -->
+        <try doc:name="Check SF API">
+            <until-successful maxRetries="3" doc:name="Until Successful" doc:id="5e347ac3-2b58-4813-b0a4-452c243097a7" millisBetweenRetries="2000">
+				<http:request doc:name="Ping SF System API" config-ref="SF_System_API_config" method="GET" path="/api/v1/accounts" responseTimeout="30000">
+					<http:response-validator >
+						<http:success-status-code-validator values="200" />
+					</http:response-validator>
+				</http:request>
+			</until-successful>
+			<ee:transform doc:name="SF UP">
+                <ee:variables>
+                    <ee:set-variable variableName="sfStatus">"UP"</ee:set-variable>
+                </ee:variables>
+            </ee:transform>
+            <error-handler>
+                <on-error-continue type="ANY">
+                    <ee:transform doc:name="SF DOWN">
+                        <ee:variables>
+                            <ee:set-variable variableName="sfStatus">"DOWN"</ee:set-variable>
+                        </ee:variables>
+                    </ee:transform>
+                </on-error-continue>
+            </error-handler>
+        </try>
+
+        <!-- Check DB System API -->
+        <try doc:name="Check DB API">
+            <until-successful maxRetries="3" doc:name="Until Successful" doc:id="ab05a124-7f9b-44cb-91d7-6a20be584f4a" millisBetweenRetries="2000">
+				<http:request doc:name="Ping DB System API" config-ref="DB_System_API_config" method="GET" path="/api/v1/customers" responseTimeout="30000">
+					<http:response-validator >
+						<http:success-status-code-validator values="200" />
+					</http:response-validator>
+				</http:request>
+			</until-successful>
+			<ee:transform doc:name="DB UP">
+                <ee:variables>
+                    <ee:set-variable variableName="dbStatus">"UP"</ee:set-variable>
+                </ee:variables>
+            </ee:transform>
+            <error-handler>
+                <on-error-continue type="ANY">
+                    <ee:transform doc:name="DB DOWN">
+                        <ee:variables>
+                            <ee:set-variable variableName="dbStatus">"DOWN"</ee:set-variable>
+                        </ee:variables>
+                    </ee:transform>
+                </on-error-continue>
+            </error-handler>
+        </try>
+
+        <!-- Check Sync Process API -->
+        <try doc:name="Check Sync API">
+            <until-successful maxRetries="3" doc:name="Until Successful" doc:id="6a372d71-d0c4-4e90-b30f-914e576fa344" millisBetweenRetries="2000">
+				<http:request doc:name="Ping Sync Process API" config-ref="Sync_Process_API_config" method="GET" path="/api/v1/sync/status" responseTimeout="30000">
+					<http:response-validator >
+						<http:success-status-code-validator values="200" />
+					</http:response-validator>
+				</http:request>
+			</until-successful>
+			<ee:transform doc:name="Sync UP">
+                <ee:variables>
+                    <ee:set-variable variableName="syncStatus">"UP"</ee:set-variable>
+                </ee:variables>
+            </ee:transform>
+            <error-handler>
+                <on-error-continue type="ANY">
+                    <ee:transform doc:name="Sync DOWN">
+                        <ee:variables>
+                            <ee:set-variable variableName="syncStatus">"DOWN"</ee:set-variable>
+                        </ee:variables>
+                    </ee:transform>
+                </on-error-continue>
+            </error-handler>
+        </try>
+
+        <!-- Build Health Response -->
+        <ee:transform doc:name="Build Health Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status:           if(vars.sfStatus == "UP" and vars.dbStatus == "UP" and vars.syncStatus == "UP") "HEALTHY" else "DEGRADED",
+    sf_system_api:    vars.sfStatus,
+    db_system_api:    vars.dbStatus,
+    sync_process_api: vars.syncStatus,
+    timestamp:        now() as String
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="#['Health check: ' ++ write(payload, 'application/json')]" doc:name="Log Response"/>
+    </flow>
+    <flow name="get:\sync\status:exp-api-config">
+    <logger level="INFO" message="GET /sync/status called via Experience API" doc:name="Log Request"/>
+    <http:request
+        doc:name="GET Sync Status from Process API"
+        config-ref="Sync_Process_API_config"
+        method="GET"
+        path="/api/v1/sync/status"
+        responseTimeout="30000"/>
+    <ee:transform doc:name="Pass Through Status Response">
+        <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+payload]]></ee:set-payload>
+        </ee:message>
+    </ee:transform>
+    <logger level="INFO" message="Sync status returned" doc:name="Log Response"/>
+</flow>
+
+</mule>

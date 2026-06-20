@@ -1,0 +1,105 @@
+#%RAML 1.0
+title: Salesforce System API
+version: v1
+baseUri: http://localhost:8081/api/v1
+
+types:
+  Account:
+    type: object
+    properties:
+      sf_account_id?: string
+      name: string
+      email?: string
+      phone?: string
+      industry?: string
+      annualRevenue?: number
+      billingCity?: string
+      billingCountry?: string
+
+  AccountResponse:
+    type: object
+    properties:
+      sf_account_id: string
+      name: string
+      email?: string
+      phone?: string
+      industry?: string
+      annualRevenue?: number
+      billingCity?: string
+      billingCountry?: string
+
+  ErrorResponse:
+    type: object
+    properties:
+      code: string
+      message: string
+      timestamp: string
+
+/accounts:
+  get:
+    description: Retrieve all Salesforce Accounts
+    queryParameters:
+      limit:
+        type: integer
+        required: false
+        default: 50
+      industry:
+        type: string
+        required: false
+    responses:
+      200:
+        body:
+          application/json:
+            type: AccountResponse[]
+      500:
+        body:
+          application/json:
+            type: ErrorResponse
+
+  post:
+    description: Create a new Account in Salesforce
+    body:
+      application/json:
+        type: Account
+    responses:
+      201:
+        body:
+          application/json:
+            type: object
+            properties:
+              id: string
+              success: boolean
+      400:
+        body:
+          application/json:
+            type: ErrorResponse
+
+  /{id}:
+    get:
+      description: Get a single Salesforce Account by ID
+      responses:
+        200:
+          body:
+            application/json:
+              type: AccountResponse
+        404:
+          body:
+            application/json:
+              type: ErrorResponse
+
+    put:
+      description: Update an existing Salesforce Account
+      body:
+        application/json:
+          type: Account
+      responses:
+        200:
+          body:
+            application/json:
+              type: object
+              properties:
+                success: boolean
+        404:
+          body:
+            application/json:
+              type: ErrorResponse

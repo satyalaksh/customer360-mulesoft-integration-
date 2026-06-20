@@ -1,0 +1,116 @@
+#%RAML 1.0
+title: Customer 360 Experience API
+version: v1
+baseUri: http://localhost:8084/api/v1
+
+types:
+  Customer360:
+    type: object
+    properties:
+      sf_account_id: string
+      name: string
+      email?: string
+      phone?: string
+      industry?: string
+      annual_revenue?: number
+      billing_city?: string
+      billing_country?: string
+      sync_status: string
+      last_synced_at?: string
+      sf_data:
+        type: object
+        properties:
+          name: string
+          phone?: string
+          industry?: string
+          annualRevenue?: number
+          billingCity?: string
+          billingCountry?: string
+      db_data:
+        type: object
+        properties:
+          id: integer
+          name: string
+          email?: string
+          sync_status: string
+          created_at: string
+          updated_at: string
+
+  ErrorResponse:
+    type: object
+    properties:
+      code: string
+      message: string
+      timestamp: string
+
+/customers:
+  get:
+    description: Get all customers with unified 360 view
+    queryParameters:
+      industry:
+        type: string
+        required: false
+      sync_status:
+        type: string
+        required: false
+    responses:
+      200:
+        body:
+          application/json:
+            type: Customer360[]
+      500:
+        body:
+          application/json:
+            type: ErrorResponse
+
+  /{sf_account_id}:
+    get:
+      description: Get single customer 360 view by Salesforce Account ID
+      responses:
+        200:
+          body:
+            application/json:
+              type: Customer360
+        404:
+          body:
+            application/json:
+              type: ErrorResponse
+
+/sync:
+  post:
+    description: Trigger sync from Experience layer
+    responses:
+      200:
+        body:
+          application/json:
+            type: object
+            properties:
+              status: string
+              total: integer
+              synced: integer
+              failed: integer
+              timestamp: string
+  /status:
+    get:
+      description: Get sync status of all customers
+      responses:
+        200:
+          body:
+            application/json:
+              type: object[]
+         
+
+/health:
+  get:
+    description: Health check for all downstream APIs
+    responses:
+      200:
+        body:
+          application/json:
+            type: object
+            properties:
+              status: string
+              sf_system_api: string
+              db_system_api: string
+              sync_process_api: string
+              timestamp: string

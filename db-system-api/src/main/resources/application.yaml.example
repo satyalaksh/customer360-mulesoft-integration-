@@ -1,0 +1,9 @@
+db:
+  host: "your-neon-host.aws.neon.tech"
+  port: 5432
+  name: "neondb"
+  user: "your-neon-username"
+  password: "your-neon-password"
+
+http:
+  port: 8082

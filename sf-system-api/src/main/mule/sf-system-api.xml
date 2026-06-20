@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:salesforce="http://www.mulesoft.org/schema/mule/salesforce"
+      xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit" xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core" xsi:schemaLocation="
+http://www.mulesoft.org/schema/mule/mule-apikit http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd 
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd 
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd 
+        http://www.mulesoft.org/schema/mule/core
+        http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http
+        http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/salesforce
+        http://www.mulesoft.org/schema/mule/salesforce/current/mule-salesforce.xsd
+        http://www.mulesoft.org/schema/mule/mule-apikit
+        http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd
+        http://www.mulesoft.org/schema/mule/ee/core
+        http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
+
+    <!-- ==================== GLOBAL CONFIGS ==================== -->
+
+ 
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <salesforce:sfdc-config name="Salesforce_Config" doc:name="Salesforce Config">
+		<salesforce:config-with-oauth-connection >
+			<salesforce:oauth-authorization-code consumerKey="${salesforce.consumerKey}" consumerSecret="${salesforce.consumerSecret}" resourceOwnerId="${salesforce.username}"/>
+			<salesforce:oauth-callback-config listenerConfig="HTTP_Listener_config" callbackPath="/callback" authorizePath="/authorize" externalCallbackUrl="https://sf-system-api-tjlivf.5sc6y6-1.usa-e2.cloudhub.io/callback"/>
+			<salesforce:oauth-store-config objectStore="Object_store" />
+		</salesforce:config-with-oauth-connection>
+    </salesforce:sfdc-config>
+
+    <apikit:config
+        name="sf-api-config"
+        api="api/sf-system-api.raml"
+        outboundHeadersMapName="outboundHeaders"
+        httpStatusVarName="httpStatus"/>
+
+    <!-- ==================== MAIN ROUTER ==================== -->
+
+    <configuration-properties doc:name="Configuration properties" doc:id="0927bf6b-29e7-4dfb-b31c-30e66877ca77" file=" application.yaml" />
+	<os:object-store name="Object_store" doc:name="Object store" doc:id="ed14ab87-3e65-4e47-9ae5-82ae8141d63d" maxEntries="100" entryTtl="1" entryTtlUnit="HOURS"/>
+	<flow name="sf-system-api-main">
+        <http:listener
+            config-ref="HTTP_Listener_config"
+            path="/api/v1/*"
+            doc:name="HTTP Listener"/>
+        <apikit:router config-ref="sf-api-config" doc:name="APIkit Router"/>
+        <error-handler>
+            <on-error-propagate type="APIKIT:NOT_FOUND">
+                <ee:transform doc:name="404 Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    code: "404",
+    message: "Resource not found",
+    timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">404</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:METHOD_NOT_ALLOWED">
+                <ee:transform doc:name="405 Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    code: "405",
+    message: "Method not allowed",
+    timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">405</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="ANY">
+                <ee:transform doc:name="500 Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    code: "500",
+    message: error.description,
+    timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">500</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+    <!-- ==================== GET ALL ACCOUNTS ==================== -->
+
+    <flow name="get:\accounts:sf-api-config">
+        <logger level="INFO" message="GET /accounts called" doc:name="Log Request"/>
+        <salesforce:query doc:name="Query Accounts" config-ref="Salesforce_Config">
+            <salesforce:salesforce-query><![CDATA[SELECT Id, Name, Phone, Industry, AnnualRevenue,
+       BillingCity, BillingCountry
+FROM Account
+LIMIT 50]]></salesforce:salesforce-query>
+        </salesforce:query>
+        <ee:transform doc:name="Transform to JSON">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+payload map (account) -> {
+	sf_account_id: account.Id,
+	name: account.Name,
+	phone: account.Phone default "",
+	industry: account.Industry default "",
+	annualRevenue: account.AnnualRevenue default 0,
+	billingCity: account.BillingCity default "",
+	billingCountry: account.BillingCountry default ""
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="GET /accounts response ready" doc:name="Log Response"/>
+    </flow>
+
+    <!-- ==================== GET ACCOUNT BY ID ==================== -->
+
+    <flow name="get:\accounts\(id):sf-api-config">
+        <logger level="INFO" message="#['GET /accounts/' ++ attributes.uriParams.id]" doc:name="Log Request"/>
+        <salesforce:query doc:name="Query Account by ID" config-ref="Salesforce_Config">
+            <salesforce:salesforce-query><![CDATA[SELECT Id, Name, Phone, Industry, AnnualRevenue,
+       BillingCity, BillingCountry
+FROM Account
+WHERE Id = ':id']]></salesforce:salesforce-query>
+            <salesforce:parameters><![CDATA[#[{ id: attributes.uriParams.id }]]]></salesforce:parameters>
+        </salesforce:query>
+        <choice doc:name="Account Found?">
+            <when expression="#[!isEmpty(payload)]">
+                <ee:transform doc:name="Transform Single Account">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var account = payload[0]
+---
+{
+	sf_account_id: account.Id,
+	name: account.Name,
+	phone: account.Phone default "",
+	industry: account.Industry default "",
+	annualRevenue: account.AnnualRevenue default 0,
+	billingCity: account.BillingCity default "",
+	billingCountry: account.BillingCountry default ""
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </when>
+            <otherwise>
+                <ee:transform doc:name="404 Not Found">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+	code: "404",
+	message: "Account not found with id: " ++ attributes.uriParams.id,
+	timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[404]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </otherwise>
+        </choice>
+    </flow>
+
+    <!-- ==================== CREATE ACCOUNT ==================== -->
+
+    <flow name="post:\accounts:application\json:sf-api-config">
+        <logger level="INFO" message="POST /accounts called" doc:name="Log Request"/>
+        <ee:transform doc:name="Transform to SF Account">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+[{
+    Name:           payload.name,
+    Phone:          payload.phone default "",
+    Industry:       payload.industry default "",
+    AnnualRevenue:  payload.annualRevenue default 0,
+    BillingCity:    payload.billingCity default "",
+    BillingCountry: payload.billingCountry default ""
+}]]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <salesforce:create doc:name="Create SF Account"
+            config-ref="Salesforce_Config"
+            type="Account"/>
+        <ee:transform doc:name="Transform Create Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+	id: payload.items.payload[0].id,
+	success: payload.successful
+}]]></ee:set-payload>
+            </ee:message>
+            <ee:variables>
+                <ee:set-variable variableName="httpStatus"><![CDATA[201]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+        <logger level="INFO" message="Account created successfully" doc:name="Log Response"/>
+    </flow>
+
+    <!-- ==================== UPDATE ACCOUNT ==================== -->
+
+    <flow name="put:\accounts\(id):application\json:sf-api-config">
+        <logger level="INFO" message="#['PUT /accounts/' ++ attributes.uriParams.id]" doc:name="Log Request"/>
+        <ee:transform doc:name="Transform to SF Update">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+[{
+    Id:             attributes.uriParams.id,
+    Name:           payload.name,
+    Phone:          payload.phone default "",
+    Industry:       payload.industry default "",
+    AnnualRevenue:  payload.annualRevenue default 0,
+    BillingCity:    payload.billingCity default "",
+    BillingCountry: payload.billingCountry default ""
+}]]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <salesforce:update doc:name="Update SF Account"
+            config-ref="Salesforce_Config"
+            type="Account"/>
+        <ee:transform doc:name="Transform Update Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success: payload.successful
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="Account updated successfully" doc:name="Log Response"/>
+    </flow>
+
+</mule>

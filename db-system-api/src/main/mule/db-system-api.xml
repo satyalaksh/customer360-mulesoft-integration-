@@ -1,0 +1,333 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:db="http://www.mulesoft.org/schema/mule/db"
+      xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core" xsi:schemaLocation="
+http://www.mulesoft.org/schema/mule/db http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd 
+http://www.mulesoft.org/schema/mule/mule-apikit http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd 
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd 
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd 
+        http://www.mulesoft.org/schema/mule/core
+        http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http
+        http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/db
+        http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd
+        http://www.mulesoft.org/schema/mule/mule-apikit
+        http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd
+        http://www.mulesoft.org/schema/mule/ee/core
+        http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- ==================== GLOBAL CONFIGS ==================== -->
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <db:config name="Database_Config" doc:name="Database Config">
+        <db:generic-connection
+            url="jdbc:postgresql://${db.host}:${db.port}/${db.name}?sslmode=require"
+            driverClassName="org.postgresql.Driver"
+            user="${db.user}"
+            password="${db.password}"/>
+    </db:config>
+
+    <apikit:config
+        name="db-api-config"
+        api="api/db-system-api.raml"
+        outboundHeadersMapName="outboundHeaders"
+        httpStatusVarName="httpStatus"/>
+
+    <!-- ==================== MAIN ROUTER ==================== -->
+
+    <configuration-properties doc:name="Configuration properties" doc:id="f4247a64-e4e4-4bcc-bc80-a99c15917975" file="application.yaml" />
+	<flow name="db-system-api-main">
+        <http:listener
+            config-ref="HTTP_Listener_config"
+            path="/api/v1/*"
+            doc:name="HTTP Listener"/>
+        <apikit:router config-ref="db-api-config" doc:name="APIkit Router"/>
+        <error-handler>
+            <on-error-propagate type="APIKIT:NOT_FOUND">
+                <ee:transform doc:name="404 Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    code: "404",
+    message: "Resource not found",
+    timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">404</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="ANY">
+                <ee:transform doc:name="500 Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    code: "500",
+    message: error.description,
+    timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">500</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+    <!-- ==================== GET ALL CUSTOMERS ==================== -->
+
+    <flow name="get:\customers:db-api-config">
+        <logger level="INFO" message="GET /customers called" doc:name="Log Request"/>
+        <db:select doc:name="Get All Customers" config-ref="Database_Config">
+            <db:sql><![CDATA[
+                SELECT id, sf_account_id, name, email, phone,
+                       industry, annual_revenue, billing_city,
+                       billing_country, sync_status,
+                       last_synced_at, created_at, updated_at
+                FROM customers
+                ORDER BY created_at DESC
+                LIMIT 50
+            ]]></db:sql>
+        </db:select>
+        <ee:transform doc:name="Transform to JSON">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+payload map (customer) -> {
+    id:              customer.id,
+    sf_account_id:   customer.sf_account_id,
+    name:            customer.name,
+    email:           customer.email default "",
+    phone:           customer.phone default "",
+    industry:        customer.industry default "",
+    annual_revenue:  customer.annual_revenue default 0,
+    billing_city:    customer.billing_city default "",
+    billing_country: customer.billing_country default "",
+    sync_status:     customer.sync_status,
+    last_synced_at:  customer.last_synced_at default "" as String,
+    created_at:      customer.created_at as String,
+    updated_at:      customer.updated_at as String
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="GET /customers response ready" doc:name="Log Response"/>
+    </flow>
+
+    <!-- ==================== GET CUSTOMER BY ID ==================== -->
+
+    <flow name="get:\customers\(id):db-api-config">
+        <logger level="INFO" message="#['GET /customers/' ++ attributes.uriParams.id]" doc:name="Log Request"/>
+        <db:select doc:name="Get Customer by ID" config-ref="Database_Config">
+            <db:sql><![CDATA[
+                SELECT id, sf_account_id, name, email, phone,
+                       industry, annual_revenue, billing_city,
+                       billing_country, sync_status,
+                       last_synced_at, created_at, updated_at
+                FROM customers
+                WHERE id = :id
+            ]]></db:sql>
+            <db:input-parameters><![CDATA[#[{ id: attributes.uriParams.id as Number }]]]></db:input-parameters>
+        </db:select>
+        <choice doc:name="Customer Found?">
+            <when expression="#[!isEmpty(payload)]">
+                <ee:transform doc:name="Transform Single Customer">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var customer = payload[0]
+---
+{
+    id:              customer.id,
+    sf_account_id:   customer.sf_account_id,
+    name:            customer.name,
+    email:           customer.email default "",
+    phone:           customer.phone default "",
+    industry:        customer.industry default "",
+    annual_revenue:  customer.annual_revenue default 0,
+    billing_city:    customer.billing_city default "",
+    billing_country: customer.billing_country default "",
+    sync_status:     customer.sync_status,
+    last_synced_at:  customer.last_synced_at default "" as String,
+    created_at:      customer.created_at as String,
+    updated_at:      customer.updated_at as String
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </when>
+            <otherwise>
+                <ee:transform doc:name="404 Not Found">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    code: "404",
+    message: "Customer not found with id: " ++ attributes.uriParams.id,
+    timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">404</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </otherwise>
+        </choice>
+    </flow>
+
+    <!-- ==================== CREATE CUSTOMER ==================== -->
+
+    <flow name="post:\customers:application\json:db-api-config">
+        <logger level="INFO" message="POST /customers called" doc:name="Log Request"/>
+        <db:insert doc:name="Insert Customer" config-ref="Database_Config">
+            <db:sql><![CDATA[INSERT INTO customers (
+    sf_account_id, name, email, phone,
+    industry, annual_revenue, billing_city,
+    billing_country, sync_status, last_synced_at
+) VALUES (
+    :sf_account_id, :name, :email, :phone,
+    :industry, :annual_revenue, :billing_city,
+    :billing_country, :sync_status, NOW()
+)]]></db:sql>
+            <db:input-parameters><![CDATA[#[{
+                sf_account_id:  payload.sf_account_id,
+                name:           payload.name,
+                email:          payload.email default "",
+                phone:          payload.phone default "",
+                industry:       payload.industry default "",
+                annual_revenue: payload.annual_revenue default 0,
+                billing_city:   payload.billing_city default "",
+                billing_country: payload.billing_country default "",
+                sync_status:    payload.sync_status default "SYNCED"
+            }]]]></db:input-parameters>
+        </db:insert>
+        <ee:transform doc:name="Transform Insert Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    id:      payload.affectedRows,
+    success: payload.affectedRows > 0
+}]]></ee:set-payload>
+            </ee:message>
+            <ee:variables>
+                <ee:set-variable variableName="httpStatus"><![CDATA[201]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+        <logger level="INFO" message="Customer created successfully" doc:name="Log Response"/>
+    </flow>
+
+    <!-- ==================== UPDATE CUSTOMER ==================== -->
+
+    <flow name="put:\customers\(id):application\json:db-api-config">
+        <logger level="INFO" message="#['PUT /customers/' ++ attributes.uriParams.id]" doc:name="Log Request"/>
+        <db:update doc:name="Update Customer" config-ref="Database_Config">
+            <db:sql><![CDATA[
+                UPDATE customers SET
+                    name            = :name,
+                    email           = :email,
+                    phone           = :phone,
+                    industry        = :industry,
+                    annual_revenue  = :annual_revenue,
+                    billing_city    = :billing_city,
+                    billing_country = :billing_country,
+                    sync_status     = :sync_status,
+                    last_synced_at  = NOW(),
+                    updated_at      = NOW()
+                WHERE id = :id
+            ]]></db:sql>
+            <db:input-parameters><![CDATA[#[{
+                id:              attributes.uriParams.id as Number,
+                name:            payload.name,
+                email:           payload.email default "",
+                phone:           payload.phone default "",
+                industry:        payload.industry default "",
+                annual_revenue:  payload.annual_revenue default 0,
+                billing_city:    payload.billing_city default "",
+                billing_country: payload.billing_country default "",
+                sync_status:     payload.sync_status default "SYNCED"
+            }]]]></db:input-parameters>
+        </db:update>
+        <ee:transform doc:name="Transform Update Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success: payload.affectedRows > 0
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="Customer updated successfully" doc:name="Log Response"/>
+    </flow>
+
+    <!-- ==================== DELETE CUSTOMER ==================== -->
+
+    <flow name="delete:\customers\(id):db-api-config">
+        <logger level="INFO" message="#['DELETE /customers/' ++ attributes.uriParams.id]" doc:name="Log Request"/>
+        <db:delete doc:name="Delete Customer" config-ref="Database_Config">
+            <db:sql><![CDATA[
+                DELETE FROM customers
+                WHERE id = :id
+            ]]></db:sql>
+            <db:input-parameters><![CDATA[#[{ id: attributes.uriParams.id as Number }]]]></db:input-parameters>
+        </db:delete>
+        <ee:transform doc:name="Transform Delete Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success: payload > 0
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="Customer deleted successfully" doc:name="Log Response"/>
+    </flow>
+
+    <!-- ==================== UPDATE SYNC STATUS ==================== -->
+
+    <flow name="put:\customers\sync\(sf_account_id):application\json:db-api-config">
+        <logger level="INFO" message="#['PUT /customers/sync/' ++ attributes.uriParams.sf_account_id]" doc:name="Log Request"/>
+        <db:update doc:name="Update Sync Status" config-ref="Database_Config">
+            <db:sql><![CDATA[
+                UPDATE customers SET
+                    sync_status    = :sync_status,
+                    last_synced_at = NOW(),
+                    updated_at     = NOW()
+                WHERE sf_account_id = :sf_account_id
+            ]]></db:sql>
+            <db:input-parameters><![CDATA[#[{
+                sf_account_id: attributes.uriParams.sf_account_id,
+                sync_status:   payload.sync_status
+            }]]]></db:input-parameters>
+        </db:update>
+        <ee:transform doc:name="Transform Sync Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success: payload.affectedRows > 0
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="Sync status updated" doc:name="Log Response"/>
+    </flow>
+
+</mule>

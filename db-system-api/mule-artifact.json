@@ -1,0 +1,22 @@
+{
+  "minMuleVersion": "4.8.0",
+    "javaSpecificationVersions": [
+    "17"
+  ],
+  "classLoaderModelLoaderDescriptor": {
+    "id": "mule",
+    "attributes": {
+      "exportedResources": []
+    }
+  },
+  "bundleDescriptorLoader": {
+    "id": "mule",
+    "attributes": {}
+  },
+  "sharedLibraries": [
+    {
+      "groupId": "org.postgresql",
+      "artifactId": "postgresql"
+    }
+  ]
+}

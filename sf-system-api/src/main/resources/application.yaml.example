@@ -1,0 +1,9 @@
+salesforce:
+  consumerKey: "your-consumer-key"
+  consumerSecret: "your-consumer-secret"
+  username: "your-salesforce-email@example.com"
+  password: "your-salesforce-password"
+  token: "your-salesforce-security-token"
+
+http:
+  port: 8081

@@ -1,0 +1,364 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core" xsi:schemaLocation="
+http://www.mulesoft.org/schema/mule/mule-apikit http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd 
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd 
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd 
+        http://www.mulesoft.org/schema/mule/core
+        http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http
+        http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/mule-apikit
+        http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd
+        http://www.mulesoft.org/schema/mule/ee/core
+        http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- ==================== GLOBAL CONFIGS ==================== -->
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <http:request-config name="SF_System_API_config" doc:name="HTTP Request SF">
+        <http:request-connection host="${sf.system.api.host}" port="${sf.system.api.port}" protocol="HTTPS"/>
+    </http:request-config>
+
+    <http:request-config name="DB_System_API_config" doc:name="HTTP Request DB">
+        <http:request-connection host="${db.system.api.host}" port="${db.system.api.port}" protocol="HTTPS"/>
+    </http:request-config>
+
+    <apikit:config
+        name="sync-api-config"
+        api="api/customer-sync-process-api.raml"
+        outboundHeadersMapName="outboundHeaders"
+        httpStatusVarName="httpStatus"/>
+
+    <!-- ==================== MAIN ROUTER ==================== -->
+
+    <configuration-properties doc:name="Configuration properties" doc:id="3cce5786-67f0-45e1-81f2-d50e3462dd4a" file="application.yaml" />
+	<flow name="customer-sync-process-api-main">
+        <http:listener
+            config-ref="HTTP_Listener_config"
+            path="/api/v1/*"
+            doc:name="HTTP Listener"/>
+        <apikit:router config-ref="sync-api-config" doc:name="APIkit Router"/>
+        <error-handler>
+            <on-error-propagate type="APIKIT:NOT_FOUND">
+                <ee:transform doc:name="404 Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    code: "404",
+    message: "Resource not found",
+    timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">404</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="ANY">
+                <ee:transform doc:name="500 Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    code: "500",
+    message: error.description,
+    timestamp: now() as String
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">500</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+    <!-- ==================== FULL SYNC FROM SALESFORCE ==================== -->
+
+    <flow name="post:\sync:application\json:sync-api-config">
+    <logger level="INFO" message="POST /sync - Async sync triggered" doc:name="Log Start"/>
+    <async doc:name="Run Sync In Background">
+        <flow-ref doc:name="Call Full Sync Logic" name="sub_run_full_sync"/>
+    </async>
+    <ee:transform doc:name="Immediate Accepted Response">
+        <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "ACCEPTED",
+    message: "Sync started in background. Check /sync/status for progress.",
+    timestamp: now() as String
+}]]></ee:set-payload>
+        </ee:message>
+        <ee:variables>
+            <ee:set-variable variableName="httpStatus">202</ee:set-variable>
+        </ee:variables>
+    </ee:transform>
+    <logger level="INFO" message="Sync accepted, running in background" doc:name="Log Accepted"/>
+</flow>
+
+<flow name="sub_run_full_sync">
+    <logger level="INFO" message="Background sync started" doc:name="Log Background Start"/>
+    <flow-ref doc:name="Call Get SF Accounts" name="sub_get_sf_accounts"/>
+    <ee:transform doc:name="Initialize Sync Variables">
+        <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+payload]]></ee:set-payload>
+        </ee:message>
+        <ee:variables>
+            <ee:set-variable variableName="accounts">payload</ee:set-variable>
+            <ee:set-variable variableName="synced">0</ee:set-variable>
+            <ee:set-variable variableName="failed">0</ee:set-variable>
+            <ee:set-variable variableName="skipped">0</ee:set-variable>
+        </ee:variables>
+    </ee:transform>
+    <foreach doc:name="Loop Through Accounts" collection="#[vars.accounts]">
+        <ee:transform doc:name="Prepare Account for Sync">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    sf_account_id:  payload.sf_account_id,
+    name:           payload.name,
+    email:          payload.email default "",
+    phone:          payload.phone default "",
+    industry:       payload.industry default "",
+    annual_revenue: payload.annualRevenue default 0,
+    billing_city:   payload.billingCity default "",
+    billing_country: payload.billingCountry default ""
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <try doc:name="Try Sync Account">
+            <flow-ref doc:name="Call Sync Single Account" name="sub_sync_single_account"/>
+            <ee:transform doc:name="Increment Success Counter">
+                <ee:variables>
+                    <ee:set-variable variableName="synced">#[vars.synced + 1]</ee:set-variable>
+                </ee:variables>
+            </ee:transform>
+            <error-handler>
+                <on-error-continue type="ANY" doc:name="Catch All Errors">
+                    <logger level="WARN" message="#['Error syncing account: ' ++ error.description]" doc:name="Log Error"/>
+                    <ee:transform doc:name="Increment Failed Counter">
+                        <ee:variables>
+                            <ee:set-variable variableName="failed">#[vars.failed + 1]</ee:set-variable>
+                        </ee:variables>
+                    </ee:transform>
+                </on-error-continue>
+            </error-handler>
+        </try>
+    </foreach>
+    <ee:transform doc:name="Build Final Sync Summary">
+        <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status:    if(vars.failed == 0) "SUCCESS" else "PARTIAL",
+    total:     sizeOf(vars.accounts),
+    synced:    vars.synced,
+    failed:    vars.failed,
+    skipped:   0,
+    timestamp: now() as String
+}]]></ee:set-payload>
+        </ee:message>
+    </ee:transform>
+    <logger level="INFO" message="#['Background sync completed: ' ++ write(payload, 'application/json')]" doc:name="Log Background End"/>
+</flow>
+
+    <!-- ==================== SUB: GET SALESFORCE ACCOUNTS ==================== -->
+
+    <flow name="sub_get_sf_accounts">
+        <logger level="DEBUG" message="Fetching all accounts from Salesforce" doc:name="Log"/>
+        <http:request
+            doc:name="GET SF Accounts"
+            config-ref="SF_System_API_config"
+            method="GET"
+            path="/api/v1/accounts">
+            <http:query-params><![CDATA[#[{ "limit": "100" }]]]></http:query-params>
+        </http:request>
+        <ee:transform doc:name="Parse SF Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+payload]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </flow>
+
+    <!-- ==================== SUB: SYNC SINGLE ACCOUNT ==================== -->
+
+    <flow name="sub_sync_single_account">
+        <logger level="DEBUG" message="#['Syncing account: ' ++ payload.sf_account_id]" doc:name="Log"/>
+        <ee:transform doc:name="Store Current Account">
+            <ee:variables>
+                <ee:set-variable variableName="currentAccount">payload</ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+        <http:request
+            doc:name="GET All Customers from DB"
+            config-ref="DB_System_API_config"
+            method="GET"
+            path="/api/v1/customers"/>
+        <ee:transform doc:name="Find Matching Customer">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+payload filter (c) -> c.sf_account_id == vars.currentAccount.sf_account_id]]></ee:set-payload>
+            </ee:message>
+            <ee:variables>
+                <ee:set-variable variableName="existingCustomer"><![CDATA[%dw 2.0
+output application/java
+---
+if(sizeOf(payload filter (c) -> c.sf_account_id == vars.currentAccount.sf_account_id) > 0)
+    (payload filter (c) -> c.sf_account_id == vars.currentAccount.sf_account_id)[0]
+else null]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+        <choice doc:name="Customer Exists?">
+            <when expression="#[vars.existingCustomer != null]">
+                <ee:transform doc:name="Prepare Update Payload">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    name:           vars.currentAccount.name,
+    email:          vars.currentAccount.email default "",
+    phone:          vars.currentAccount.phone default "",
+    industry:       vars.currentAccount.industry default "",
+    annual_revenue: vars.currentAccount.annual_revenue default 0,
+    billing_city:   vars.currentAccount.billing_city default "",
+    billing_country: vars.currentAccount.billing_country default "",
+    sync_status:    "SYNCED"
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+                <http:request
+                    doc:name="PUT Update Customer"
+                    config-ref="DB_System_API_config"
+                    method="PUT"
+                    path="#['/api/v1/customers/' ++ vars.existingCustomer.id as String]">
+                    <http:body>#[payload]</http:body>
+                </http:request>
+                <logger level="INFO" message="#['Updated customer: ' ++ vars.currentAccount.name]" doc:name="Log Update"/>
+            </when>
+            <otherwise>
+                <ee:transform doc:name="Prepare Create Payload">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+	sf_account_id: vars.currentAccount.sf_account_id default "UNKNOWN-" ++ uuid(),
+	name: vars.currentAccount.name default "Unknown Account",
+	email: vars.currentAccount.email default "",
+	phone: vars.currentAccount.phone default "",
+	industry: vars.currentAccount.industry default "",
+	annual_revenue: vars.currentAccount.annual_revenue default 0,
+	billing_city: vars.currentAccount.billing_city default "",
+	billing_country: vars.currentAccount.billing_country default "",
+	sync_status: "SYNCED"
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+                <http:request
+                    doc:name="POST Create Customer"
+                    config-ref="DB_System_API_config"
+                    method="POST"
+                    path="/api/v1/customers">
+                    <http:body>#[payload]</http:body>
+                </http:request>
+                <logger level="INFO" message="#['Created customer: ' ++ vars.currentAccount.name]" doc:name="Log Create"/>
+            </otherwise>
+        </choice>
+    </flow>
+
+    <!-- ==================== GET SYNC STATUS ==================== -->
+
+    <flow name="get:\sync\status:sync-api-config">
+        <logger level="INFO" message="GET /sync/status called" doc:name="Log Request"/>
+        <http:request
+            doc:name="GET All Customers"
+            config-ref="DB_System_API_config"
+            method="GET"
+            path="/api/v1/customers"/>
+        <ee:transform doc:name="Transform to Status Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+payload map (c) -> {
+    sf_account_id:  c.sf_account_id,
+    name:           c.name,
+    sync_status:    c.sync_status,
+    last_synced_at: c.last_synced_at default ""
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="Returning sync status" doc:name="Log Response"/>
+    </flow>
+
+    <!-- ==================== SYNC SINGLE ACCOUNT BY SF ID ==================== -->
+
+    <flow name="post:\sync\account\(sf_account_id):application\json:sync-api-config">
+        <logger level="INFO" message="#['POST /sync/account/' ++ attributes.uriParams.sf_account_id]" doc:name="Log Request"/>
+        <http:request
+            doc:name="GET Single SF Account"
+            config-ref="SF_System_API_config"
+            method="GET"
+            path="#['/api/v1/accounts/' ++ attributes.uriParams.sf_account_id]"/>
+        <ee:transform doc:name="Prepare for Sync">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    sf_account_id:  payload.sf_account_id,
+    name:           payload.name,
+    email:          payload.email default "",
+    phone:          payload.phone default "",
+    industry:       payload.industry default "",
+    annual_revenue: payload.annualRevenue default 0,
+    billing_city:   payload.billingCity default "",
+    billing_country: payload.billingCountry default ""
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <flow-ref doc:name="Call Sync Single Account" name="sub_sync_single_account"/>
+        <ee:transform doc:name="Build Single Sync Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status:    "SUCCESS",
+    total:     1,
+    synced:    1,
+    failed:    0,
+    skipped:   0,
+    timestamp: now() as String
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <logger level="INFO" message="Single account synced successfully" doc:name="Log Response"/>
+    </flow>
+
+</mule>

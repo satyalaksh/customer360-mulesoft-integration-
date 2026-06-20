@@ -1,0 +1,69 @@
+#%RAML 1.0
+title: Customer Sync Process API
+version: v1
+baseUri: http://localhost:8083/api/v1
+
+types:
+  SyncResponse:
+    type: object
+    properties:
+      status: string
+      total: integer
+      synced: integer
+      failed: integer
+      skipped: integer
+      timestamp: string
+
+  SyncStatusResponse:
+    type: object
+    properties:
+      sf_account_id: string
+      name: string
+      sync_status: string
+      last_synced_at: string
+
+  ErrorResponse:
+    type: object
+    properties:
+      code: string
+      message: string
+      timestamp: string
+
+/sync:
+  post:
+    description: Trigger full sync from Salesforce to Database
+    responses:
+      202:
+        body:
+          application/json:
+            type: object
+            properties:
+              status: string
+              message: string
+              timestamp: string
+      500:
+        body:
+          application/json:
+            type: ErrorResponse
+
+  /status:
+    get:
+      description: Get sync status of all customers
+      responses:
+        200:
+          body:
+            application/json:
+              type: SyncStatusResponse[]
+
+  /account/{sf_account_id}:
+    post:
+      description: Sync a single Salesforce Account to Database
+      responses:
+        200:
+          body:
+            application/json:
+              type: SyncResponse
+        404:
+          body:
+            application/json:
+              type: ErrorResponse

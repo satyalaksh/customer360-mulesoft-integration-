@@ -1,0 +1,20 @@
+http:
+  port: 8084
+
+sf:
+  system:
+    api:
+      host: "your-sf-system-api.cloudhub.io"
+      port: 443
+
+db:
+  system:
+    api:
+      host: "your-db-system-api.cloudhub.io"
+      port: 443
+
+sync:
+  process:
+    api:
+      host: "your-customer-sync-process-api.cloudhub.io"
+      port: 443
